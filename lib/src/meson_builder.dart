@@ -1,7 +1,9 @@
 import 'dart:io';
 
+import 'package:glob/glob.dart';
 import 'package:logging/logging.dart';
 import 'package:native_assets_cli/native_assets_cli.dart';
+import 'package:path/path.dart' as p;
 
 import 'run_process.dart';
 
@@ -10,12 +12,16 @@ class MesonBuilder {
     required this.assetId,
     required this.project,
     required this.target,
+    this.options = const {},
+    this.excludeFromDependencies = const [],
     this.dartBuildFiles = const ['build.dart'],
   });
 
   final String? assetId;
   final String project;
   final String target;
+  final Map<String, String> options;
+  final List<String> excludeFromDependencies;
   final List<String> dartBuildFiles;
 
   Future<void> run({
@@ -28,10 +34,13 @@ class MesonBuilder {
 
     final mesonToolUri = Uri.parse('meson');
     final packageRoot = buildConfig.packageRoot;
-    final outDir = buildConfig.outDir;
+    final outDirectoryUri = buildConfig.outDir;
     final projectUri = packageRoot.resolve(project);
-    final libUri =
-        outDir.resolve(buildConfig.targetOs.mesonNinjaDylibFileName(target));
+    final projectFilePath = projectUri.toFilePath();
+    final (path: targetPath, name: targetName) = _parseMesonTarget(target);
+    final libUri = outDirectoryUri
+        .resolve(targetPath == null ? '/' : '$targetPath/')
+        .resolve(buildConfig.targetOs.mesonNinjaDylibFileName(targetName));
     final dartBuildFiles = [
       for (final source in this.dartBuildFiles) packageRoot.resolve(source),
     ];
@@ -58,23 +67,29 @@ class MesonBuilder {
         );
       }
 
-      await Directory.fromUri(outDir).create(recursive: true);
+      final outDirectory = Directory.fromUri(outDirectoryUri);
+      if (outDirectory.existsSync()) {
+        // Ensure we start with a clean build.
+        await outDirectory.delete(recursive: true);
+      }
+      await outDirectory.create(recursive: true);
+
+      final options = {
+        ...this.options,
+        // TODO: Use the Visual Studio backend on Windows
+        'backend': 'ninja',
+        'buildtype':
+            buildConfig.buildMode == BuildMode.release ? 'release' : 'debug',
+      };
 
       // Configure the build.
       await runProcess(
         executable: mesonToolUri,
         arguments: [
           'setup',
-          '--reconfigure',
-          // TODO: Use the Visual Studio backend on Windows
-          '--backend',
-          'ninja',
-          '--buildtype',
-          if (buildConfig.buildMode == BuildMode.release)
-            'release'
-          else
-            'debug',
-          outDir.toFilePath(),
+          for (final MapEntry(key: name, :value) in options.entries)
+            '-D$name=$value',
+          outDirectoryUri.toFilePath(),
         ],
         throwOnUnexpectedExitCode: true,
         workingDirectory: projectUri,
@@ -87,7 +102,7 @@ class MesonBuilder {
         arguments: [
           'compile',
           '-C',
-          outDir.toFilePath(),
+          outDirectoryUri.toFilePath(),
           target,
         ],
         throwOnUnexpectedExitCode: true,
@@ -114,10 +129,16 @@ class MesonBuilder {
     }
 
     if (!buildConfig.dryRun) {
-      final projectFiles = await Directory(projectUri.toFilePath())
+      final excludeGlobs = excludeFromDependencies.map((pattern) {
+        return Glob(pattern, context: p.Context(current: projectFilePath));
+      });
+
+      final projectFiles = await Directory(projectFilePath)
           .list(recursive: true)
           .where((entry) => entry is File)
           .map((file) => file.uri)
+          .where((uri) =>
+              !excludeGlobs.any((glob) => glob.matches(uri.toFilePath())))
           .toList();
 
       buildOutput.dependencies.dependencies.addAll(projectFiles);
@@ -134,5 +155,17 @@ extension on OS {
       OS.windows => 'lib$target.dll',
       _ => dylibFileName(target),
     };
+  }
+}
+
+({String? path, String name}) _parseMesonTarget(String target) {
+  final parts = target.split('/');
+  if (parts.length >= 2) {
+    return (
+      path: parts.sublist(0, parts.length - 1).join('/'),
+      name: parts.last
+    );
+  } else {
+    return (path: null, name: target);
   }
 }
