@@ -39,7 +39,7 @@ class MesonBuilder {
     final projectFilePath = projectUri.toFilePath();
     final (path: targetPath, name: targetName) = _parseMesonTarget(target);
     final libUri = outDirectoryUri
-        .resolve(targetPath == null ? '/' : '$targetPath/')
+        .resolve(targetPath == null ? './' : '$targetPath/')
         .resolve(buildConfig.targetOs.mesonNinjaDylibFileName(targetName));
     final dartBuildFiles = [
       for (final source in this.dartBuildFiles) packageRoot.resolve(source),
